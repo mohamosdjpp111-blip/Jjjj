@@ -1,0 +1,318 @@
+-- SATAYA HUB / KAY BOT - Silent Aim, Auto Kill, Fling, ESP & Movement (LocalScript)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+
+local player = Players.LocalPlayer
+local camera = Workspace.CurrentCamera
+
+local Settings = {
+	SilentAimEnabled = true,
+	AutoKillEnabled = false,
+	AimbotEnabled = false,
+	ESPEnabled = false,
+	NoclipEnabled = false,
+	AntiAFKEnabled = true,
+	AimPart = "HumanoidRootPart", -- "Head" or "HumanoidRootPart"
+	AutoKillRange = 45,
+	AimbotSmoothness = 0.25,
+	WalkSpeed = 36,
+	JumpPower = 50,
+	TargetUsername = "ksiksike30",
+	JoinUrl = "https://raw.githubusercontent.com/MoziIOnTop/pro/refs/heads/main/join.lua"
+}
+
+-- 1. Anti-AFK
+player.Idled:Connect(function()
+	if Settings.AntiAFKEnabled then
+		local VirtualUser = game:GetService("VirtualUser")
+		VirtualUser:CaptureController()
+		VirtualUser:ClickButton2(Vector2.new())
+	end
+end)
+
+-- 2. إيجاد أقرب هدف حي
+local function getClosestAliveTarget(maxDistance)
+	local bestPart = nil
+	local bestMetric = math.huge
+	local myChar = player.Character
+	local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+	local centerScreen = Vector2.new(camera.ViewportSize.X / 2, camera.ViewportSize.Y / 2)
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= player and plr.Character then
+			local hum = plr.Character:FindFirstChildOfClass("Humanoid")
+			local root = plr.Character:FindFirstChild("HumanoidRootPart")
+			local aimPart = plr.Character:FindFirstChild(Settings.AimPart) or root
+
+			if hum and hum.Health > 0 and root and aimPart then
+				if maxDistance and myRoot then
+					local worldDist = (root.Position - myRoot.Position).Magnitude
+					if worldDist <= maxDistance and worldDist < bestMetric then
+						bestMetric = worldDist
+						bestPart = aimPart
+					end
+				else
+					local screenPos, onScreen = camera:WorldToViewportPoint(aimPart.Position)
+					if onScreen then
+						local screenDist = (Vector2.new(screenPos.X, screenPos.Y) - centerScreen).Magnitude
+						if screenDist < bestMetric then
+							bestMetric = screenDist
+							bestPart = aimPart
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return bestPart
+end
+
+-- 3. Silent Aim عبر hook على استدعاءات Raycast / FindPartOnRay عند التفعيل
+local mt = getrawmetatable and getrawmetatable(game)
+if mt and setreadonly and newcclosure then
+	local oldNamecall = mt.__namecall
+	setreadonly(mt, false)
+
+	mt.__namecall = newcclosure(function(self, ...)
+		local method = getnamecallmethod()
+		if Settings.SilentAimEnabled and self == Workspace then
+			local targetPart = getClosestAliveTarget()
+			if targetPart then
+				local args = { ... }
+				if method == "Raycast" and typeof(args[1]) == "Vector3" then
+					args[2] = (targetPart.Position - args[1]).Unit * 500
+					return oldNamecall(self, unpack(args))
+				elseif (method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList") and typeof(args[1]) == "Ray" then
+					local origin = args[1].Origin
+					args[1] = Ray.new(origin, (targetPart.Position - origin).Unit * 500)
+					return oldNamecall(self, unpack(args))
+				end
+			end
+		end
+		return oldNamecall(self, ...)
+	end)
+
+	setreadonly(mt, true)
+end
+
+-- 4. Auto Kill (ملاحقة/سحب أقرب هدف ضمن النطاق وإبقاء الأداة مفعلة)
+local function runAutoKill()
+	if not Settings.AutoKillEnabled then return end
+	local char = player.Character
+	local myRoot = char and char:FindFirstChild("HumanoidRootPart")
+	local targetPart = getClosestAliveTarget(Settings.AutoKillRange)
+
+	if myRoot and targetPart and targetPart.Parent then
+		local tRoot = targetPart.Parent:FindFirstChild("HumanoidRootPart")
+		local tHum = targetPart.Parent:FindFirstChildOfClass("Humanoid")
+		if tRoot and tHum and tHum.Health > 0 then
+			myRoot.CFrame = tRoot.CFrame * CFrame.new(0, 0, 3)
+			local tool = char:FindFirstChildOfClass("Tool")
+			if tool and tool.Activate then
+				pcall(function()
+					tool:Activate()
+				end)
+			end
+		end
+	end
+end
+
+-- 5. Fling
+local function applyFling()
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local targetPart = getClosestAliveTarget()
+	if root and targetPart and targetPart.Parent then
+		local tRoot = targetPart.Parent:FindFirstChild("HumanoidRootPart")
+		if tRoot then
+			root.CFrame = tRoot.CFrame
+			local bv = Instance.new("BodyAngularVelocity")
+			bv.AngularVelocity = Vector3.new(0, 9999, 0)
+			bv.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
+			bv.P = math.huge
+			bv.Parent = root
+			task.delay(0.15, function()
+				if bv and bv.Parent then bv:Destroy() end
+			end)
+		end
+	end
+end
+
+-- 6. ESP
+local espFolder = Instance.new("Folder")
+espFolder.Name = "SATAYA_ESP"
+espFolder.Parent = player:WaitForChild("PlayerGui")
+
+local function clearESP()
+	for _, child in ipairs(espFolder:GetChildren()) do
+		child:Destroy()
+	end
+end
+
+local function updateESP()
+	clearESP()
+	if not Settings.ESPEnabled then return end
+	local myRoot = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= player and plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
+			local root = plr.Character.HumanoidRootPart
+			local dist = myRoot and math.floor((root.Position - myRoot.Position).Magnitude) or 0
+
+			local billboard = Instance.new("BillboardGui")
+			billboard.Size = UDim2.new(0, 140, 0, 36)
+			billboard.StudsOffset = Vector3.new(0, 3, 0)
+			billboard.AlwaysOnTop = true
+			billboard.Adornee = root
+			billboard.Parent = espFolder
+
+			local label = Instance.new("TextLabel")
+			label.Size = UDim2.new(1, 0, 1, 0)
+			label.BackgroundTransparency = 1
+			label.TextColor3 = Color3.fromRGB(255, 70, 70)
+			label.TextStrokeTransparency = 0.2
+			label.Font = Enum.Font.GothamBold
+			label.TextSize = 13
+			label.Text = plr.DisplayName .. " [" .. dist .. "m]"
+			label.Parent = billboard
+		end
+	end
+end
+
+-- 7. الحلقة الرئيسية
+RunService.RenderStepped:Connect(function()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum.WalkSpeed = Settings.WalkSpeed
+		hum.JumpPower = Settings.JumpPower
+	end
+
+	if Settings.NoclipEnabled and char then
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then
+				part.CanCollide = false
+			end
+		end
+	end
+
+	if Settings.AimbotEnabled then
+		local targetPart = getClosestAliveTarget()
+		if targetPart then
+			local targetCF = CFrame.new(camera.CFrame.Position, targetPart.Position)
+			camera.CFrame = camera.CFrame:Lerp(targetCF, Settings.AimbotSmoothness)
+		end
+	end
+
+	runAutoKill()
+end)
+
+task.spawn(function()
+	while true do
+		if Settings.ESPEnabled then
+			updateESP()
+		end
+		task.wait(1)
+	end
+end)
+
+-- 8. واجهة القائمة وإغلاقها + السكريبت العائم
+local gui = Instance.new("ScreenGui")
+gui.Name = "SATAYA_KAY_GUI"
+gui.ResetOnSpawn = false
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.new(0, 250, 0, 340)
+mainFrame.Position = UDim2.new(0.03, 0, 0.22, 0)
+mainFrame.BackgroundColor3 = Color3.fromRGB(16, 19, 28)
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Draggable = true
+mainFrame.Parent = gui
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 36)
+title.BackgroundColor3 = Color3.fromRGB(185, 28, 28)
+title.TextColor3 = Color3.fromRGB(255, 255, 255)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.Text = "SATAYA HUB | KAY BOT"
+title.Parent = mainFrame
+
+local function makeToggle(labelText, yPos, defaultVal, onChange)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(0.9, 0, 0, 28)
+	btn.Position = UDim2.new(0.05, 0, 0, yPos)
+	btn.BackgroundColor3 = defaultVal and Color3.fromRGB(22, 101, 52) or Color3.fromRGB(30, 35, 48)
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.Font = Enum.Font.GothamSemibold
+	btn.TextSize = 12
+	btn.Text = labelText .. (defaultVal and ": ON" or ": OFF")
+	btn.Parent = mainFrame
+
+	local state = defaultVal
+	btn.MouseButton1Click:Connect(function()
+		state = not state
+		btn.Text = labelText .. (state and ": ON" or ": OFF")
+		btn.BackgroundColor3 = state and Color3.fromRGB(22, 101, 52) or Color3.fromRGB(30, 35, 48)
+		onChange(state)
+	end)
+end
+
+makeToggle("Silent Aim", 44, Settings.SilentAimEnabled, function(v) Settings.SilentAimEnabled = v end)
+makeToggle("Auto Kill", 78, Settings.AutoKillEnabled, function(v) Settings.AutoKillEnabled = v end)
+makeToggle("Aimbot", 112, Settings.AimbotEnabled, function(v) Settings.AimbotEnabled = v end)
+makeToggle("ESP Players", 146, Settings.ESPEnabled, function(v) Settings.ESPEnabled = v; updateESP() end)
+makeToggle("Noclip", 180, Settings.NoclipEnabled, function(v) Settings.NoclipEnabled = v end)
+
+local flingBtn = Instance.new("TextButton")
+flingBtn.Size = UDim2.new(0.9, 0, 0, 30)
+flingBtn.Position = UDim2.new(0.05, 0, 0, 216)
+flingBtn.BackgroundColor3 = Color3.fromRGB(220, 38, 38)
+flingBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+flingBtn.Font = Enum.Font.GothamBold
+flingBtn.TextSize = 12
+flingBtn.Text = "FLING TARGET"
+flingBtn.Parent = mainFrame
+flingBtn.MouseButton1Click:Connect(applyFling)
+
+-- السكريبت العائم (Floating Script Box)
+local floatingBox = Instance.new("Frame")
+floatingBox.Size = UDim2.new(0, 260, 0, 82)
+floatingBox.Position = UDim2.new(0.65, 0, 0.12, 0)
+floatingBox.BackgroundColor3 = Color3.fromRGB(12, 15, 22)
+floatingBox.BorderSizePixel = 0
+floatingBox.Active = true
+floatingBox.Draggable = true
+floatingBox.Parent = gui
+
+local scriptPreview = Instance.new("TextLabel")
+scriptPreview.Size = UDim2.new(1, -12, 1, -10)
+scriptPreview.Position = UDim2.new(0, 6, 0, 5)
+scriptPreview.BackgroundTransparency = 1
+scriptPreview.TextColor3 = Color3.fromRGB(226, 232, 240)
+scriptPreview.Font = Enum.Font.Code
+scriptPreview.TextSize = 11
+scriptPreview.TextXAlignment = Enum.TextXAlignment.Left
+scriptPreview.TextYAlignment = Enum.TextYAlignment.Top
+scriptPreview.TextWrapped = true
+scriptPreview.Text = 'getgenv().USERNAME = "' .. Settings.TargetUsername .. '"\nloadstring(game:HttpGet("' .. Settings.JoinUrl .. '"))()'
+scriptPreview.Parent = floatingBox
+
+-- زر إغلاق القائمة (Close) بدلاً من نسخ الكود
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0.9, 0, 0, 34)
+closeBtn.Position = UDim2.new(0.05, 0, 0, 294)
+closeBtn.BackgroundColor3 = Color3.fromRGB(153, 27, 27)
+closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 13
+closeBtn.Text = "إغلاق القائمة (Close)"
+closeBtn.Parent = mainFrame
+
+closeBtn.MouseButton1Click:Connect(function()
+	mainFrame.Visible = false
+end)
